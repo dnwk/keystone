@@ -475,11 +475,13 @@ class VisionClient:
         summary_only: bool = False,
         people: list[str] | None = None,
         focus_objects: list[str] | None = None,
+        motion_note: str = "",
     ) -> VisionResult:
         """Send 1..N JPEG frames to the configured VLM and return structured VisionResult.
 
         ``people`` lists verified identities (e.g. "Alex (identified by face recognition)");
         when empty the model is told nothing about names and must describe people generically.
+        ``motion_note`` states vehicle motion verified outside the model (see ``keystone.motion``).
         """
         if not self.enabled:
             raise RuntimeError("Vision provider is disabled")
@@ -572,6 +574,8 @@ class VisionClient:
         focus_line = build_focus_line(focus_objects)
         if focus_line:
             user_prompt += f"\n{focus_line}"
+        if motion_note:
+            user_prompt += f"\n{motion_note}"
         if hint.strip():
             user_prompt += f"\nContext: {hint.strip()}"
 

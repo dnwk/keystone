@@ -39,6 +39,15 @@ from .lpr import (
     build_lpr_inference_payload,
     vehicle_attrs_from_vlm,
 )
+from .motion import (
+    VehicleMotion,
+    assess_vehicle_motion,
+    motion_note,
+    moving_track_window,
+    spread_timestamps,
+    vehicle_tracks,
+    write_caption_debug,
+)
 from .native_face import build_face_inference_payload, deduplicate_event_faces
 from .notifier import EventNotifier
 from .ram_tags import RamTagVocabulary
@@ -3336,6 +3345,20 @@ class WorkerService:
         chosen = select_vlm_timestamps(
             moments, clip_start, clip_end, max_frames, bracket_ms=bracket_ms
         )
+        # Protect's key moment can sit after a passing car has left the frame. When Protect
+        # tracked a vehicle moving and no person is involved, spread the frames across that
+        # vehicle's track instead so the VLM sees it move.
+        vehicle_track_map = vehicle_tracks(body, clip_start, clip_end, extract_meta_regions)
+        moving_window = moving_track_window(vehicle_track_map)
+        frames_retargeted = False
+        if (
+            moving_window is not None
+            and max_frames >= 2
+            and count_person_trackers(body, clip_start, clip_end) == 0
+        ):
+            retargeted = spread_timestamps(moving_window, chosen, max_frames)
+            if retargeted != chosen:
+                chosen, frames_retargeted = retargeted, True
 
         frame_cache: dict[int, bytes] = {}
         for ts in chosen:
@@ -3483,6 +3506,9 @@ class WorkerService:
         # Build context hint and record sightings inside _vlm_sem so back-to-back queued
         # events across cameras immediately see each other's completed descriptions.
         vlm_result = VisionResult(description="", tags=[], attributes={})
+        vehicle_motion: list[VehicleMotion] = []
+        vehicle_note = ""
+        hint = ""
         t_vlm_start = time.monotonic()
         wildlife_by_crop, clip_wildlife = consolidate_wildlife_crops(wildlife_by_crop, scene_wildlife)
         trigger_objects = extract_trigger_objects(body)
@@ -3591,12 +3617,25 @@ class WorkerService:
                         propagated_vehicle, v_origin_ms, v_origin_rec = found_v
                         prop_vehicle_origin = (v_origin_ms, v_origin_rec)
                         identities = [*identities, propagated_vehicle]
+                vehicle_motion = (
+                    assess_vehicle_motion(vehicle_track_map, frame_cache) if vehicle_track_map else []
+                )
+                vehicle_note = motion_note(vehicle_motion)
+                if vehicle_motion:
+                    LOG.info(
+                        "Vehicle motion event=%s cam=%s %s%s",
+                        event_id,
+                        camera_id,
+                        [m.summary() for m in vehicle_motion],
+                        " (frames retargeted to the moving vehicle)" if frames_retargeted else "",
+                    )
                 vlm_result = await self.vision.describe(
                     vlm_frames,
                     frame_offsets_s=vlm_offsets,
                     hint=hint,
                     people=[i.prompt_label() for i in identities],
                     focus_objects=trigger_objects,
+                    motion_note=vehicle_note,
                 )
                 vlm_result = self._sanitize_vlm_names(vlm_result, {i.name for i in identities})
                 # Drop tentative (low-CLIP cross-view) propagated identities unless the VLM
@@ -3933,6 +3972,30 @@ class WorkerService:
             indexed_objects,
             f" identities={[f'{i.name}({i.source})' for i in identities]}" if identities else "",
         )
+        if self.config.vision.debug_dir:
+            await asyncio.to_thread(
+                write_caption_debug,
+                self.config.vision.debug_dir,
+                self.config.vision.debug_keep,
+                {
+                    "eventId": event_id,
+                    "cameraId": camera_id,
+                    "start": start_ms,
+                    "end": end_ms,
+                    "clip": [clip_start, clip_end],
+                    "keyMoments": moments,
+                    "frames": chosen,
+                    "framesRetargeted": frames_retargeted,
+                    "smartDetectTypes": body.get("smartDetectTypes"),
+                    "vehicleTracks": {str(k): v for k, v in vehicle_track_map.items()},
+                    "vehicleMotion": [m.to_dict() for m in vehicle_motion],
+                    "motionNote": vehicle_note,
+                    "hint": hint,
+                    "description": vlm_result.description,
+                    "tags": tag_names,
+                },
+                vlm_frames,
+            )
         self.caption_count += 1
         self.caption_total_ms += total_ms
         self.last_caption_ms = total_ms

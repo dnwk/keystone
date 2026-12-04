@@ -100,6 +100,10 @@ class VisionConfig:
     cross_camera_relaxed_similarity: float = 0.35  # Cross-view / lighting-shift floor for VLM-verified context
     cross_camera_max_sightings: int = 3  # Max chronological cross-camera sightings injected into the prompt
     extra_body: dict[str, Any] = field(default_factory=dict)
+    # Write each captioned event's VLM frames, vehicle-motion evidence and caption here for review
+    # (newest debug_keep events kept). Empty disables.
+    debug_dir: str = ""
+    debug_keep: int = 200
 
 
 @dataclass

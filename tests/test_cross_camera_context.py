@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 import math
 from pathlib import Path
 from typing import Any
@@ -123,6 +124,7 @@ class _ScriptedVision:
         summary_only=False,
         people=None,
         focus_objects=None,
+        motion_note="",
     ):
         self.calls.append(
             {
@@ -130,6 +132,8 @@ class _ScriptedVision:
                 "people": list(people or []),
                 "focus_objects": list(focus_objects or []),
                 "summary": summary_only,
+                "motion_note": motion_note,
+                "frame_offsets_s": frame_offsets_s,
             }
         )
         if self.script:
@@ -1525,3 +1529,34 @@ async def test_temporal_episode_tie_prefers_nearest_sighting_over_oldest(tmp_pat
     assert worker._recent_sightings[-1].episode_id == near_ep
 
 
+# ---------------------------------------------------------------------------
+# Vehicle motion verification
+# ---------------------------------------------------------------------------
+
+
+async def test_moving_vehicle_retargets_frames_and_tells_vlm(tmp_path: Path):
+    """A car Protect tracked driving past before its key moment: frames follow the car and
+    the prompt states it was moving; the debug capture records the evidence."""
+    worker, _rec, _lpr, vision, _emb, _notifier, _ = _make_worker(tmp_path, faces_enabled=False)
+    worker.config.vision.debug_dir = str(tmp_path / "vlm-debug")
+    start = 1_000_000
+    track = [_roi(7, start + 500 + i * 1000, [100 + i * 300, 500, 200, 150], "vehicle") for i in range(3)]
+    await worker._run_recognize_keyframes(_job("cam_gate", "ev-move", start, thumb_meta=track))
+    call = vision.calls[-1]
+    assert call["frame_offsets_s"] == [0.5, 1.5, 2.5]
+    assert "MOVING left to right" in call["motion_note"]
+    [event_dir] = (tmp_path / "vlm-debug").iterdir()
+    info = json.loads((event_dir / "info.json").read_text())
+    assert info["framesRetargeted"] is True
+    assert info["vehicleMotion"][0]["state"] == "moving"
+    assert sorted(p.name for p in event_dir.glob("F*.jpg")) == ["F1.jpg", "F2.jpg", "F3.jpg"]
+
+
+async def test_parked_vehicle_is_reported_stationary(tmp_path: Path):
+    worker, _rec, _lpr, vision, _emb, _notifier, _ = _make_worker(tmp_path, faces_enabled=False)
+    start = 2_000_000
+    track = [_roi(8, start + 1000 + i * 1000, [600 + (i % 2) * 3, 500, 200, 150], "vehicle") for i in range(4)]
+    await worker._run_recognize_keyframes(_job("cam_gate", "ev-park", start, thumb_meta=track))
+    call = vision.calls[-1]
+    assert "stationary" in call["motion_note"] and "MOVING" not in call["motion_note"]
+    assert call["frame_offsets_s"] == [2.0, 3.0, 4.0]  # Protect's key-moment bracket is kept

@@ -63,6 +63,7 @@ class _FakeVision:
         summary_only=False,
         people=None,
         focus_objects=None,
+        motion_note="",
     ):
         assert len(images) >= 1
         assert images[0].startswith(b"\xff\xd8\xff")
