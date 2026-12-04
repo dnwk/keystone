@@ -1095,6 +1095,33 @@ def resolve_caption_moments(
     return eff_moments, None
 
 
+_EXPORT_PATH = "/internal/aiprocessors/video/export"
+_MAX_EXPORT_LEAD_S = 60.0
+
+
+class MediaClip(bytes):
+    """A Protect video export plus where it really starts.
+
+    Protect starts an export at the keyframe before the requested ``start`` (up to a GOP,
+    several seconds, earlier) and says so in ``x-start-timestamp``. Callers seek in
+    milliseconds from the requested ``start``; ``_extract_frame`` adds ``lead_s`` so the
+    decoded frame is the one at the intended time.
+    """
+
+    lead_s: float = 0.0
+
+
+def export_lead_seconds(url: str, headers: Mapping[str, str]) -> float:
+    """Seconds of video before the URL's ``start`` param, from Protect's ``x-start-timestamp``."""
+    requested = dict(parse_qsl(urlsplit(url).query)).get("start")
+    actual = headers.get("x-start-timestamp")
+    try:
+        lead = (int(requested) - int(actual)) / 1000.0  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return 0.0
+    return lead if abs(lead) <= _MAX_EXPORT_LEAD_S else 0.0
+
+
 def rewrite_export_to_mp4(url: str, window: tuple[int, int] | None = None) -> str:
     """Rewrite Protect /internal/aiprocessors/video/export format=ubv -> format=mp4 (+ optional window)."""
     parsed = urlsplit(url)
@@ -2828,13 +2855,17 @@ class WorkerService:
                     self._queue.task_done()
 
     async def _fetch_bytes(self, url: str) -> bytes:
-        data, _ = await self._fetch_media(url)
+        data, headers = await self._fetch_media(url)
+        if urlsplit(url).path == _EXPORT_PATH and (lead := export_lead_seconds(url, headers)):
+            clip = MediaClip(data)
+            clip.lead_s = lead
+            return clip
         return data
 
     async def _fetch_media(self, url: str) -> tuple[bytes, Mapping[str, str]]:
         assert self._session is not None
         path = urlsplit(url).path
-        is_video_export = path == "/internal/aiprocessors/video/export"
+        is_video_export = path == _EXPORT_PATH
         delays = self._export_retry_delays if is_video_export else (0.0,)
         last_err: Exception | None = None
         for attempt, delay in enumerate(delays, start=1):
@@ -2882,6 +2913,8 @@ class WorkerService:
     async def _extract_frame(
         self, mp4_bytes: bytes, offset_s: float, *, max_side: int | None = None
     ) -> bytes:
+        """Decode the frame ``offset_s`` after the export's requested start (see ``MediaClip``)."""
+        offset_s += getattr(mp4_bytes, "lead_s", 0.0)
         with tempfile.TemporaryDirectory(prefix="keystone-vid-") as tmpdir:
             src = Path(tmpdir) / "clip.mp4"
             dst = Path(tmpdir) / "frame.jpg"
@@ -3983,6 +4016,7 @@ class WorkerService:
                     "start": start_ms,
                     "end": end_ms,
                     "clip": [clip_start, clip_end],
+                    "exportLeadS": getattr(mp4_bytes, "lead_s", 0.0),
                     "keyMoments": moments,
                     "frames": chosen,
                     "framesRetargeted": frames_retargeted,

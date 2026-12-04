@@ -10,6 +10,9 @@ triggered on it driving past. Two independent checks give the caption a measured
 
 Each check says ``moving``, ``stationary`` or ``unknown``. They are combined per vehicle,
 and a disagreement stays ``unknown``, so the caption only gets a claim both can support.
+``stationary`` additionally needs the tracker: an unchanged box region only shows that
+nothing moved there, which is also what an empty box (a false or mistimed detection) shows,
+so frames alone never claim that a vehicle is parked.
 """
 
 from __future__ import annotations
@@ -224,8 +227,8 @@ def frame_motion(
 def combine(tracker_state: str, frame_state: str) -> str:
     if tracker_state == frame_state or frame_state == UNKNOWN:
         return tracker_state
-    if tracker_state == UNKNOWN:
-        return frame_state
+    if tracker_state == UNKNOWN and frame_state == MOVING:
+        return MOVING
     return UNKNOWN
 
 

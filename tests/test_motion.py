@@ -79,13 +79,25 @@ def test_track_motion_stationary_needs_time():
     assert track_motion(single[5])[0] == UNKNOWN
 
 
-def test_parked_car_single_box_is_stationary_from_frames():
-    """Protect often sends one box: the frames alone must show a parked car stayed put."""
+def test_unchanged_box_alone_never_claims_parked():
+    """An unchanged single box is also what an empty or mistimed box looks like: say nothing."""
     tracks = vehicle_tracks({"thumbnailMeta": _meta([(1000, 300)])}, 0, 5000, extract_meta_regions)
-    frames = {0: _frame(300), 1000: _frame(300, brightness=25), 2000: _frame(300)}
+    for frames in (
+        {0: _frame(300), 1000: _frame(300, brightness=25), 2000: _frame(300)},  # parked car
+        {0: _frame(None), 2000: _frame(None)},  # Protect box over an empty road
+    ):
+        [m] = assess_vehicle_motion(tracks, frames)
+        assert m.tracker_state == UNKNOWN and m.frame_state in (STATIONARY, UNKNOWN)
+        assert m.state == UNKNOWN and motion_note([m]) == ""
+
+
+def test_parked_car_tracked_still_is_stationary():
+    jitter = [(0, 300), (800, 302), (1600, 299), (2400, 301)]
+    tracks = vehicle_tracks({"thumbnailMeta": _meta(jitter)}, 0, 5000, extract_meta_regions)
+    frames = {0: _frame(300), 1200: _frame(300, brightness=25), 2400: _frame(300)}
     [m] = assess_vehicle_motion(tracks, frames)
-    assert (m.tracker_state, m.frame_state, m.state) == (UNKNOWN, STATIONARY, STATIONARY)
-    assert "stationary" in motion_note([m])
+    assert (m.tracker_state, m.frame_state, m.state) == (STATIONARY, STATIONARY, STATIONARY)
+    assert "stayed in place for 2.4s" in motion_note([m])
 
 
 def test_passing_car_single_box_is_moving_from_frames():
@@ -110,6 +122,7 @@ def test_disagreement_stays_unknown_and_says_nothing():
     assert combine(MOVING, STATIONARY) == UNKNOWN
     assert combine(STATIONARY, UNKNOWN) == STATIONARY
     assert combine(UNKNOWN, MOVING) == MOVING
+    assert combine(UNKNOWN, STATIONARY) == UNKNOWN
     # Tracker says the box stood still for 2.4 s, but something crossed it in the frames.
     jitter = [(0, 300), (800, 302), (1600, 299), (2400, 301)]
     tracks = vehicle_tracks({"thumbnailMeta": _meta(jitter)}, 0, 5000, extract_meta_regions)
